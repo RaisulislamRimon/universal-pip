@@ -1,5 +1,7 @@
 # Universal PiP
 
+**English** | [বাংলা](README.bn.md)
+
 A Manifest V3 browser extension that pops video (and almost anything else) out of a page into a floating window. It uses a three-tier strategy instead of relying on one fragile API.
 
 ```
