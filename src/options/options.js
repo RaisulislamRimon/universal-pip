@@ -11,6 +11,7 @@ const fields = {
   showVideoButton: $('showVideoButton'),
   videoButtonPosition: $('videoButtonPosition'),
   showOverlayButton: $('showOverlayButton'),
+  autoPipOnTabSwitch: $('autoPipOnTabSwitch'),
   muteSource: $('muteSource'),
   capturePadding: $('capturePadding'),
 };
@@ -50,6 +51,7 @@ function apply(settings) {
   fields.videoButtonPosition.value = normalizePosition(settings.videoButtonPosition);
   syncVideoControls();
   fields.showOverlayButton.checked = Boolean(settings.showOverlayButton);
+  fields.autoPipOnTabSwitch.checked = Boolean(settings.autoPipOnTabSwitch);
   fields.muteSource.checked = Boolean(settings.muteSource);
   fields.capturePadding.value = String(settings.capturePadding ?? 0);
 }
@@ -74,6 +76,10 @@ async function init() {
 
   fields.showOverlayButton.addEventListener('change', () =>
     persist({ showOverlayButton: fields.showOverlayButton.checked })
+  );
+
+  fields.autoPipOnTabSwitch.addEventListener('change', () =>
+    persist({ autoPipOnTabSwitch: fields.autoPipOnTabSwitch.checked })
   );
 
   fields.muteSource.addEventListener('change', () =>

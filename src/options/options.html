@@ -71,6 +71,29 @@
       </section>
 
       <section class="card">
+        <h2>Tab switching</h2>
+
+        <label class="row">
+          <span class="row-text">
+            <span class="row-title">Keep a playing video floating when I switch tabs</span>
+            <span class="row-help">
+              Leaving a tab that is playing a video makes the extension try native
+              Picture-in-Picture, and returning to that tab closes it again. This is
+              <strong>best-effort</strong>: Chrome only allows PiP without a fresh click for a
+              few seconds, so the player may need a click first; otherwise use the hover button.
+              PiP that you opened yourself is never closed automatically.
+            </span>
+          </span>
+          <input id="autoPipOnTabSwitch" type="checkbox" class="switch" />
+        </label>
+
+        <p class="note">
+          Only native video PiP is attempted automatically. Document PiP always needs a real
+          click on the page.
+        </p>
+      </section>
+
+      <section class="card">
         <h2>Capture mode</h2>
 
         <label class="row">

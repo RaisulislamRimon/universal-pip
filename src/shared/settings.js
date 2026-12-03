@@ -13,6 +13,7 @@ export const DEFAULT_SETTINGS = {
   showVideoButton: true,
   videoButtonPosition: 'top-right',
   showOverlayButton: false,
+  autoPipOnTabSwitch: false,
   muteSource: true,
   capturePadding: 0,
 };

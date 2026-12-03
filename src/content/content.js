@@ -4,7 +4,8 @@
  * Runs in every frame. Finds <video> elements (including open shadow DOM),
  * enters native Picture-in-Picture, and can move a video into a Document PiP
  * window when the user clicks the in-page button (Document PiP needs a real
- * user gesture in the page).
+ * user gesture in the page). Native PiP can also be opened automatically when
+ * the tab goes to the background, when that setting is enabled.
  *
  * The tab-capture fallback is orchestrated by the background worker and the
  * player window, because a content script cannot capture the tab itself.
@@ -19,6 +20,7 @@
     showVideoButton: true,
     videoButtonPosition: 'top-right',
     showOverlayButton: false,
+    autoPipOnTabSwitch: false,
     muteSource: true,
     capturePadding: 0,
   };
@@ -45,6 +47,8 @@
     overlay: null,
     videoHover: null,
     docPip: null,
+    autoPip: null,
+    autoAttempt: null,
   };
 
   const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
@@ -320,6 +324,119 @@
       await waitFor(video, 'loadedmetadata', 4000).catch(() => {});
     }
     await video.requestPictureInPicture();
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Automatic PiP while the tab is in the background
+   *
+   * Chrome only allows requestPictureInPicture() for a short window after a
+   * real interaction (or when PiP is already open), so this is best-effort.
+   * The top frame tries first on visibilitychange to keep that window as
+   * short as possible; the background worker retries for videos in iframes.
+   * Only PiP opened here is remembered in state.autoPip and closed again;
+   * a manually opened PiP window is left alone.
+   * ------------------------------------------------------------------ */
+
+  function autoPipCandidate(candidateId) {
+    if (candidateId) {
+      const requested = findVideo(candidateId);
+      if (
+        requested &&
+        !requested.paused &&
+        !requested.ended &&
+        requested.readyState >= 1
+      ) {
+        return requested;
+      }
+    }
+
+    let best = null;
+    let bestScore = -1;
+    for (const video of collectVideos()) {
+      if (!video.isConnected) continue;
+      if (video.paused || video.ended || video.readyState < 1) continue;
+      const score = scoreVideo(video);
+      if (score > bestScore) {
+        best = video;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
+  async function runAutoEnter(candidateId) {
+    if (!state.settings.autoPipOnTabSwitch) {
+      return { ok: false, code: 'disabled', message: 'Auto PiP is off in Settings.' };
+    }
+    if (document.visibilityState === 'visible') {
+      return { ok: false, code: 'tab-visible' };
+    }
+    if (state.docPip) {
+      return { ok: false, code: 'busy' };
+    }
+    if (state.autoPip) {
+      return { ok: true, method: 'native', already: true };
+    }
+    if (document.pictureInPictureElement) {
+      return { ok: false, code: 'busy' };
+    }
+
+    const video = autoPipCandidate(candidateId);
+    if (!video) {
+      return { ok: false, code: 'no-playing-video' };
+    }
+
+    try {
+      await enterNative(video);
+      // If the user came back while the request was pending, undo it instead
+      // of leaving a PiP that no visibilitychange will close.
+      if (document.visibilityState === 'visible') {
+        if (document.pictureInPictureElement === video) {
+          await document.exitPictureInPicture().catch(() => {});
+        }
+        return { ok: false, code: 'tab-visible' };
+      }
+      state.autoPip = video;
+      return { ok: true, method: 'native' };
+    } catch (err) {
+      return {
+        ok: false,
+        code: (err && err.name) || 'error',
+        message: friendlyError(err),
+      };
+    }
+  }
+
+  function autoEnterPip(candidateId) {
+    if (state.autoAttempt) return state.autoAttempt;
+    state.autoAttempt = runAutoEnter(candidateId).finally(() => {
+      state.autoAttempt = null;
+    });
+    return state.autoAttempt;
+  }
+
+  async function autoExitPip() {
+    const video = state.autoPip;
+    if (!video) return { ok: false, code: 'not-auto' };
+
+    state.autoPip = null;
+    if (document.pictureInPictureElement === video) {
+      await document.exitPictureInPicture().catch(() => {});
+    }
+    return { ok: true, method: 'native', action: 'exit' };
+  }
+
+  function onVisibilityChange() {
+    if (document.hidden) {
+      if (!state.settings.autoPipOnTabSwitch) return;
+      if (state.autoPip || document.pictureInPictureElement || state.docPip) return;
+      // The top frame keeps the activation window short. If the video lives in
+      // an iframe, the background worker retries there over messaging.
+      if (window !== window.top) return;
+      autoEnterPip().catch(() => {});
+      return;
+    }
+    if (state.autoPip) autoExitPip().catch(() => {});
   }
 
   /* ------------------------------------------------------------------ *
@@ -1094,6 +1211,24 @@
           );
         return true;
 
+      case 'AUTO_ENTER_PIP':
+        autoEnterPip(message.candidateId)
+          .then(sendResponse)
+          .catch((err) =>
+            sendResponse({
+              ok: false,
+              code: (err && err.name) || 'error',
+              message: friendlyError(err),
+            })
+          );
+        return true;
+
+      case 'EXIT_AUTO_PIP':
+        autoExitPip()
+          .then(sendResponse)
+          .catch(() => sendResponse({ ok: false, code: 'error' }));
+        return true;
+
       case 'GET_RECT':
         sendResponse(rectFor(message.candidateId));
         return undefined;
@@ -1114,10 +1249,24 @@
     applySettings();
   });
 
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  document.addEventListener('leavepictureinpicture', (event) => {
+    if (state.autoPip && event.target === state.autoPip) {
+      state.autoPip = null;
+    }
+  });
+
   globalThis.__universalPip = {
     scan,
     enterNative,
     enterDocumentPip,
+    autoInfo() {
+      return {
+        enabled: Boolean(state.settings.autoPipOnTabSwitch),
+        active: Boolean(state.autoPip),
+        videoConnected: Boolean(state.autoPip && state.autoPip.isConnected),
+      };
+    },
     hoverInfo() {
       const hover = state.videoHover;
       if (!hover) return null;

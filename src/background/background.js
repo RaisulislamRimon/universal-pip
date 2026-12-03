@@ -4,6 +4,7 @@
  * Owns the cross-frame orchestration:
  *  - collects video candidates from every frame on demand
  *  - routes native / document PiP requests to the right frame
+ *  - opens and closes best-effort PiP when the user switches tabs
  *  - starts the tab-capture fallback and keeps its state in session storage
  *    so it survives service-worker restarts
  */
@@ -11,11 +12,13 @@
 const PLAYER_URL = chrome.runtime.getURL('src/player/player.html');
 const CAPTURE_PREFIX = 'capture:';
 const MUTE_PREFIX = 'muted:';
+const ACTIVE_TAB_KEY = 'autopip:activeTab';
 
 const DEFAULTS = {
   showVideoButton: true,
   videoButtonPosition: 'top-right',
   showOverlayButton: false,
+  autoPipOnTabSwitch: false,
   muteSource: true,
   capturePadding: 0,
 };
@@ -256,6 +259,123 @@ async function refreshRect(token, candidateId) {
 }
 
 /* -------------------------------------------------------------------- *
+ * Auto PiP on tab switch
+ *
+ * Best-effort by design: Chrome only accepts requestPictureInPicture()
+ * without a fresh user gesture for a short time. The content script tries
+ * first on visibilitychange; this worker adds cross-frame coverage and
+ * closes only PiP that was opened automatically.
+ * -------------------------------------------------------------------- */
+
+async function getActiveTabRecord() {
+  try {
+    const stored = await chrome.storage.session.get(ACTIVE_TAB_KEY);
+    return stored[ACTIVE_TAB_KEY] || null;
+  } catch {
+    return null;
+  }
+}
+
+async function setActiveTabRecord(record) {
+  try {
+    await chrome.storage.session.set({ [ACTIVE_TAB_KEY]: record });
+  } catch {
+    /* Session storage can be unavailable briefly during startup. */
+  }
+}
+
+async function rememberCurrentTab() {
+  try {
+    const [tab] = await chrome.tabs.query({
+      active: true,
+      lastFocusedWindow: true,
+    });
+    if (tab && Number.isInteger(tab.id)) {
+      await setActiveTabRecord({
+        tabId: tab.id,
+        windowId: tab.windowId,
+        at: Date.now(),
+      });
+    }
+  } catch {
+    /* No focused window yet. */
+  }
+}
+
+async function autoEnterForTab(tabId) {
+  if (!Number.isInteger(tabId)) return;
+
+  const { ok, candidates } = await collectCandidates(tabId);
+  if (!ok) return;
+
+  // Only a video that is actively playing should pop out on its own.
+  const target = candidates.find(
+    (candidate) =>
+      !candidate.paused &&
+      !candidate.ended &&
+      !candidate.disablePiP &&
+      candidate.readyState >= 1
+  );
+  if (!target) return;
+
+  try {
+    await sendToFrame(
+      tabId,
+      target.frameId,
+      { type: 'AUTO_ENTER_PIP', candidateId: target.id },
+      6000
+    );
+  } catch {
+    /* Tab closed or the page could not be reached. */
+  }
+}
+
+async function isOwnPage(tabId) {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    const base = chrome.runtime.getURL('');
+    return typeof tab.url === 'string' && tab.url.startsWith(base);
+  } catch {
+    return false;
+  }
+}
+
+async function handleTabActivated({ tabId, windowId }) {
+  if (!Number.isInteger(tabId)) return;
+
+  // The capture player (and Settings) are extension pages, not browsing tabs.
+  // Ignoring them keeps the previously active page as the auto-PiP target.
+  if (await isOwnPage(tabId)) return;
+
+  const previous = await getActiveTabRecord();
+  await setActiveTabRecord({ tabId, windowId, at: Date.now() });
+
+  // Returning to a tab closes only the PiP this extension opened. The content
+  // script also handles visibilitychange; this is the cross-frame safety net.
+  sendToFrame(tabId, 0, { type: 'EXIT_AUTO_PIP' }, 1500).catch(() => {});
+
+  if (!previous || !Number.isInteger(previous.tabId)) return;
+  if (previous.tabId === tabId) return;
+
+  const settings = await chrome.storage.sync.get(DEFAULTS);
+  if (!settings.autoPipOnTabSwitch) return;
+
+  autoEnterForTab(previous.tabId).catch(() => {});
+}
+
+chrome.tabs.onActivated.addListener((activeInfo) => {
+  handleTabActivated(activeInfo).catch(() => {});
+});
+
+chrome.runtime.onInstalled.addListener(() => {
+  rememberCurrentTab();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  rememberCurrentTab();
+});
+
+/* -------------------------------------------------------------------- *
  * Message router
  * -------------------------------------------------------------------- */
 
@@ -386,6 +506,11 @@ chrome.windows.onRemoved.addListener(async (windowId) => {
 });
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
+  const previous = await getActiveTabRecord();
+  if (previous && previous.tabId === tabId) {
+    await chrome.storage.session.remove(ACTIVE_TAB_KEY);
+  }
+
   const stored = await chrome.storage.session.get(null);
   for (const [key, context] of Object.entries(stored)) {
     if (key.startsWith(CAPTURE_PREFIX) && context.tabId === tabId) {
