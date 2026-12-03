@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Universal PiP",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Picture-in-Picture that works on almost any site: native video PiP, a floating document window, and a tab-capture fallback.",
   "minimum_chrome_version": "116",
   "permissions": [

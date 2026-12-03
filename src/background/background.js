@@ -14,6 +14,7 @@ const MUTE_PREFIX = 'muted:';
 
 const DEFAULTS = {
   showVideoButton: true,
+  videoButtonPosition: 'top-right',
   showOverlayButton: false,
   muteSource: true,
   capturePadding: 0,

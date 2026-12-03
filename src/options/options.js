@@ -1,9 +1,15 @@
-import { DEFAULT_SETTINGS, loadSettings, saveSettings } from '../shared/settings.js';
+import {
+  DEFAULT_SETTINGS,
+  VIDEO_BUTTON_POSITIONS,
+  loadSettings,
+  saveSettings,
+} from '../shared/settings.js';
 
 const $ = (id) => document.getElementById(id);
 
 const fields = {
   showVideoButton: $('showVideoButton'),
+  videoButtonPosition: $('videoButtonPosition'),
   showOverlayButton: $('showOverlayButton'),
   muteSource: $('muteSource'),
   capturePadding: $('capturePadding'),
@@ -29,8 +35,20 @@ function readPadding() {
   return Math.min(40, Math.max(0, Math.round(value)));
 }
 
+function normalizePosition(value) {
+  return VIDEO_BUTTON_POSITIONS.includes(value)
+    ? value
+    : DEFAULT_SETTINGS.videoButtonPosition;
+}
+
+function syncVideoControls() {
+  fields.videoButtonPosition.disabled = !fields.showVideoButton.checked;
+}
+
 function apply(settings) {
   fields.showVideoButton.checked = Boolean(settings.showVideoButton);
+  fields.videoButtonPosition.value = normalizePosition(settings.videoButtonPosition);
+  syncVideoControls();
   fields.showOverlayButton.checked = Boolean(settings.showOverlayButton);
   fields.muteSource.checked = Boolean(settings.muteSource);
   fields.capturePadding.value = String(settings.capturePadding ?? 0);
@@ -43,8 +61,15 @@ async function init() {
   const manifest = chrome.runtime.getManifest();
   $('version').textContent = `v${manifest.version}`;
 
-  fields.showVideoButton.addEventListener('change', () =>
-    persist({ showVideoButton: fields.showVideoButton.checked })
+  fields.showVideoButton.addEventListener('change', () => {
+    syncVideoControls();
+    persist({ showVideoButton: fields.showVideoButton.checked });
+  });
+
+  fields.videoButtonPosition.addEventListener('change', () =>
+    persist({
+      videoButtonPosition: normalizePosition(fields.videoButtonPosition.value),
+    })
   );
 
   fields.showOverlayButton.addEventListener('change', () =>

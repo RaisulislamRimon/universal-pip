@@ -17,6 +17,7 @@
 
   const DEFAULTS = {
     showVideoButton: true,
+    videoButtonPosition: 'top-right',
     showOverlayButton: false,
     muteSource: true,
     capturePadding: 0,
@@ -26,6 +27,12 @@
   const VIDEO_BUTTON_MARGIN = 8;
   const VIDEO_BUTTON_MIN_WIDTH = 220;
   const VIDEO_BUTTON_MIN_HEIGHT = 120;
+  const VIDEO_BUTTON_POSITIONS = [
+    'top-left',
+    'top-right',
+    'bottom-left',
+    'bottom-right',
+  ];
 
   const state = {
     ids: new WeakMap(),
@@ -621,19 +628,29 @@
     }, 4200);
   }
 
+  function normalizeVideoButtonPosition(value) {
+    return VIDEO_BUTTON_POSITIONS.includes(value)
+      ? value
+      : DEFAULTS.videoButtonPosition;
+  }
+
   function positionVideoHover(hover) {
     if (!hover || !hover.video) return;
     const rect = hover.video.getBoundingClientRect();
-    const maxLeft = Math.max(4, window.innerWidth - VIDEO_BUTTON_SIZE - 4);
-    const maxTop = Math.max(4, window.innerHeight - VIDEO_BUTTON_SIZE - 4);
-    const left = clamp(
-      rect.right - VIDEO_BUTTON_SIZE - VIDEO_BUTTON_MARGIN,
-      4,
-      maxLeft
+    const position = normalizeVideoButtonPosition(
+      state.settings.videoButtonPosition
     );
-    const top = clamp(rect.top + VIDEO_BUTTON_MARGIN, 4, maxTop);
-    hover.button.style.left = `${Math.round(left)}px`;
-    hover.button.style.top = `${Math.round(top)}px`;
+    const margin = VIDEO_BUTTON_MARGIN;
+    const maxLeft = Math.max(margin, window.innerWidth - VIDEO_BUTTON_SIZE - margin);
+    const maxTop = Math.max(margin, window.innerHeight - VIDEO_BUTTON_SIZE - margin);
+    const left = position.endsWith('left')
+      ? rect.left + margin
+      : rect.right - VIDEO_BUTTON_SIZE - margin;
+    const top = position.startsWith('top')
+      ? rect.top + margin
+      : rect.bottom - VIDEO_BUTTON_SIZE - margin;
+    hover.button.style.left = `${Math.round(clamp(left, margin, maxLeft))}px`;
+    hover.button.style.top = `${Math.round(clamp(top, margin, maxTop))}px`;
   }
 
   function showVideoHover(video) {
@@ -904,14 +921,21 @@
     if (state.settings.showOverlayButton) ensureOverlay();
     else removeOverlay();
 
-    if (state.settings.showVideoButton) ensureVideoHover();
-    else removeVideoHover();
+    if (state.settings.showVideoButton) {
+      ensureVideoHover();
+      positionVideoHover(state.videoHover);
+    } else {
+      removeVideoHover();
+    }
   }
 
   async function loadSettings() {
     try {
       const stored = await chrome.storage.sync.get(DEFAULTS);
       state.settings = { ...DEFAULTS, ...stored };
+      state.settings.videoButtonPosition = normalizeVideoButtonPosition(
+        state.settings.videoButtonPosition
+      );
     } catch {
       /* Extension context can be invalidated while a page is open. */
     }
@@ -1045,6 +1069,9 @@
     for (const [key, change] of Object.entries(changes)) {
       state.settings[key] = change.newValue;
     }
+    state.settings.videoButtonPosition = normalizeVideoButtonPosition(
+      state.settings.videoButtonPosition
+    );
     applySettings();
   });
 

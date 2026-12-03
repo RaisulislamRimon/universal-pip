@@ -1,5 +1,13 @@
+export const VIDEO_BUTTON_POSITIONS = [
+  'top-left',
+  'top-right',
+  'bottom-left',
+  'bottom-right',
+];
+
 export const DEFAULT_SETTINGS = {
   showVideoButton: true,
+  videoButtonPosition: 'top-right',
   showOverlayButton: false,
   muteSource: true,
   capturePadding: 0,
