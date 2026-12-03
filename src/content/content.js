@@ -1,0 +1,673 @@
+/**
+ * Universal PiP - content script
+ *
+ * Runs in every frame. Finds <video> elements (including open shadow DOM),
+ * enters native Picture-in-Picture, and can move a video into a Document PiP
+ * window when the user clicks the in-page button (Document PiP needs a real
+ * user gesture in the page).
+ *
+ * The tab-capture fallback is orchestrated by the background worker and the
+ * player window, because a content script cannot capture the tab itself.
+ */
+(() => {
+  'use strict';
+
+  if (globalThis.__universalPipLoaded) return;
+  globalThis.__universalPipLoaded = true;
+
+  const DEFAULTS = {
+    showOverlayButton: false,
+    muteSource: true,
+    capturePadding: 0,
+  };
+
+  const state = {
+    ids: new WeakMap(),
+    seq: 1,
+    settings: { ...DEFAULTS },
+    overlay: null,
+    docPip: null,
+  };
+
+  const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
+
+  /* ------------------------------------------------------------------ *
+   * Detection
+   * ------------------------------------------------------------------ */
+
+  function collectVideos() {
+    const out = [];
+    const seenRoots = new Set();
+    const seenVideos = new Set();
+
+    const visit = (root) => {
+      if (!root || seenRoots.has(root)) return;
+      seenRoots.add(root);
+      if (typeof root.querySelectorAll !== 'function') return;
+
+      for (const video of root.querySelectorAll('video')) {
+        if (!seenVideos.has(video)) {
+          seenVideos.add(video);
+          out.push(video);
+        }
+      }
+      for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot) visit(el.shadowRoot);
+      }
+    };
+
+    visit(document);
+    return out;
+  }
+
+  function elementId(el) {
+    let id = state.ids.get(el);
+    if (!id) {
+      id = `v${state.seq++}`;
+      state.ids.set(el, id);
+    }
+    return id;
+  }
+
+  function viewportInfo() {
+    return {
+      width: window.innerWidth,
+      height: window.innerHeight,
+      dpr: window.devicePixelRatio || 1,
+      scrollX: Math.round(window.scrollX),
+      scrollY: Math.round(window.scrollY),
+      pageWidth: document.documentElement.scrollWidth,
+      pageHeight: document.documentElement.scrollHeight,
+    };
+  }
+
+  /**
+   * Viewport of the tab (top frame). Tab-capture coordinates are relative to
+   * the whole tab, so an iframe crop must be clamped with these dimensions,
+   * not with the iframe's own smaller viewport.
+   */
+  function tabViewportInfo() {
+    if (window === window.top) return viewportInfo();
+    try {
+      const top = window.top;
+      return {
+        width: top.innerWidth,
+        height: top.innerHeight,
+        dpr: top.devicePixelRatio || 1,
+        scrollX: Math.round(top.scrollX),
+        scrollY: Math.round(top.scrollY),
+        pageWidth: top.document.documentElement.scrollWidth,
+        pageHeight: top.document.documentElement.scrollHeight,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function clampRect(rect) {
+    const x = clamp(rect.left, 0, window.innerWidth);
+    const y = clamp(rect.top, 0, window.innerHeight);
+    const right = clamp(rect.right, 0, window.innerWidth);
+    const bottom = clamp(rect.bottom, 0, window.innerHeight);
+    return {
+      x: Math.round(x),
+      y: Math.round(y),
+      width: Math.max(0, Math.round(right - x)),
+      height: Math.max(0, Math.round(bottom - y)),
+    };
+  }
+
+  /**
+   * Offset of this frame inside the tab, for tab-capture cropping.
+   * Returns null for cross-origin frames, where the offset cannot be read.
+   */
+  function frameOffset() {
+    let x = 0;
+    let y = 0;
+    let current = window;
+    try {
+      while (current !== current.top) {
+        const frame = current.frameElement;
+        if (!frame) return null;
+        const rect = frame.getBoundingClientRect();
+        x += rect.left + frame.clientLeft;
+        y += rect.top + frame.clientTop;
+        current = current.parent;
+      }
+    } catch {
+      return null;
+    }
+    return { x: Math.round(x), y: Math.round(y) };
+  }
+
+  function tabRectFor(rect) {
+    if (window === window.top) return rect;
+    const offset = frameOffset();
+    if (!offset) return null;
+    return {
+      x: rect.x + offset.x,
+      y: rect.y + offset.y,
+      width: rect.width,
+      height: rect.height,
+    };
+  }
+
+  function visibility(el) {
+    const rect = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    const onScreen =
+      rect.width >= 16 &&
+      rect.height >= 16 &&
+      rect.bottom > 0 &&
+      rect.right > 0 &&
+      rect.top < window.innerHeight &&
+      rect.left < window.innerWidth;
+    const styled =
+      style.display !== 'none' &&
+      style.visibility !== 'hidden' &&
+      Number(style.opacity || 1) > 0.01;
+    return {
+      rect,
+      visible: el.isConnected && onScreen && styled,
+    };
+  }
+
+  function scoreVideo(video) {
+    const { rect, visible } = visibility(video);
+    if (!visible) return -1;
+    let score = Math.max(1, rect.width * rect.height);
+    if (video.readyState >= 2) score *= 1.5;
+    if (!video.paused && !video.ended) score *= 2;
+    if (video.videoWidth > 0 && video.videoHeight > 0) score *= 1.2;
+    return Math.round(score);
+  }
+
+  function safeSrc(src) {
+    if (!src) return '';
+    try {
+      const url = new URL(src, location.href);
+      if (url.protocol === 'blob:' || url.protocol === 'data:') {
+        return `${url.protocol}(inline)`;
+      }
+      return `${url.origin}${url.pathname}`.slice(0, 160);
+    } catch {
+      return String(src).slice(0, 160);
+    }
+  }
+
+  function serialize(video) {
+    const { rect, visible } = visibility(video);
+    const clamped = clampRect(rect);
+    return {
+      id: elementId(video),
+      title: (document.title || '').slice(0, 120),
+      src: safeSrc(video.currentSrc || video.src),
+      width: video.videoWidth || Math.round(rect.width),
+      height: video.videoHeight || Math.round(rect.height),
+      displayWidth: Math.round(rect.width),
+      displayHeight: Math.round(rect.height),
+      paused: video.paused,
+      ended: video.ended,
+      muted: video.muted,
+      readyState: video.readyState,
+      duration: Number.isFinite(video.duration) ? Math.round(video.duration) : null,
+      currentTime: Math.round(video.currentTime || 0),
+      hasAudio: Boolean(
+        video.mozHasAudio ||
+          video.webkitAudioDecodedByteCount ||
+          (video.audioTracks && video.audioTracks.length)
+      ),
+      canNative: document.pictureInPictureEnabled !== false,
+      disablePiP: Boolean(video.disablePictureInPicture),
+      rect: clamped,
+      tabRect: tabRectFor(clamped),
+      visible,
+      score: scoreVideo(video),
+      isTop: window === window.top,
+      frameUrl: location.href,
+      host: (() => {
+        try {
+          return new URL(location.href).host;
+        } catch {
+          return '';
+        }
+      })(),
+    };
+  }
+
+  function scan() {
+    const candidates = [];
+    for (const video of collectVideos()) {
+      const item = serialize(video);
+      if (item.visible && item.score >= 0) candidates.push(item);
+    }
+    candidates.sort((a, b) => b.score - a.score);
+    return candidates;
+  }
+
+  function findVideo(id) {
+    scan(); // Re-registers ids for every connected element.
+    for (const video of collectVideos()) {
+      if (state.ids.get(video) === id) return video;
+    }
+    return null;
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Native PiP
+   * ------------------------------------------------------------------ */
+
+  function waitFor(el, event, timeout) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        el.removeEventListener(event, onEvent);
+        reject(new Error(`Timed out waiting for ${event}`));
+      }, timeout);
+      function onEvent() {
+        clearTimeout(timer);
+        resolve();
+      }
+      el.addEventListener(event, onEvent, { once: true });
+    });
+  }
+
+  function friendlyError(err) {
+    const name = err && err.name ? err.name : '';
+    if (name === 'NotAllowedError') {
+      return 'The page blocked Picture-in-Picture, or the click did not count as a user gesture. Try Capture mode instead.';
+    }
+    if (name === 'NotSupportedError') {
+      return 'This player does not expose a normal video element. Try Capture mode instead.';
+    }
+    if (name === 'InvalidStateError') {
+      return 'The video is not ready yet. Start playback, then try again.';
+    }
+    return (err && err.message) || String(err) || 'Picture-in-Picture failed.';
+  }
+
+  async function enterNative(video) {
+    if (document.pictureInPictureEnabled === false) {
+      throw new DOMException('Picture-in-Picture is disabled in this browser.', 'NotSupportedError');
+    }
+    if (video.disablePictureInPicture) {
+      video.disablePictureInPicture = false;
+      video.removeAttribute('disablepictureinpicture');
+    }
+    if (document.pictureInPictureElement === video) return;
+
+    if (document.pictureInPictureElement) {
+      await document.exitPictureInPicture().catch(() => {});
+    }
+    if (video.readyState === 0) {
+      await waitFor(video, 'loadedmetadata', 4000).catch(() => {});
+    }
+    await video.requestPictureInPicture();
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Document PiP (needs a user gesture in this page)
+   * ------------------------------------------------------------------ */
+
+  async function enterDocumentPip(video) {
+    if (!('documentPictureInPicture' in window)) {
+      throw new Error('Document Picture-in-Picture is not supported in this browser.');
+    }
+    if (state.docPip) {
+      state.docPip.win.close();
+      state.docPip = null;
+    }
+
+    const rect = video.getBoundingClientRect();
+    const aspect = rect.width > 0 && rect.height > 0 ? rect.height / rect.width : 9 / 16;
+    const width = Math.round(clamp(rect.width || 480, 280, 720));
+    const height = Math.round(clamp(width * aspect, 160, 560));
+
+    const win = await documentPictureInPicture.requestWindow({
+      width,
+      height,
+      disallowReturnToOpener: false,
+    });
+
+    const doc = win.document;
+    doc.title = 'Universal PiP';
+
+    Object.assign(doc.documentElement.style, { height: '100%' });
+    Object.assign(doc.body.style, {
+      margin: '0',
+      height: '100%',
+      background: '#070b16',
+      overflow: 'hidden',
+    });
+
+    const stage = doc.createElement('div');
+    Object.assign(stage.style, {
+      position: 'absolute',
+      inset: '0',
+      display: 'grid',
+      placeItems: 'center',
+    });
+
+    const placeholder = document.createComment('universal-pip');
+    const parent = video.parentNode;
+    const originalStyle = video.style.cssText;
+    const originalControls = video.controls;
+    if (parent) parent.insertBefore(placeholder, video);
+
+    video.controls = true;
+    Object.assign(video.style, {
+      width: '100%',
+      height: '100%',
+      objectFit: 'contain',
+      background: '#000',
+    });
+
+    try {
+      stage.appendChild(video);
+    } catch (error) {
+      placeholder.remove();
+      win.close();
+      throw error;
+    }
+    video.play().catch(() => {});
+
+    const close = doc.createElement('button');
+    close.className = 'close';
+    close.type = 'button';
+    close.textContent = '\u00d7';
+    close.title = 'Close Picture-in-Picture';
+    Object.assign(close.style, {
+      position: 'fixed',
+      top: '10px',
+      right: '10px',
+      zIndex: '10',
+      width: '30px',
+      height: '30px',
+      border: '0',
+      borderRadius: '999px',
+      background: 'rgba(10, 14, 26, .72)',
+      color: '#fff',
+      font: '18px/1 system-ui, sans-serif',
+      cursor: 'pointer',
+    });
+    close.addEventListener('click', () => win.close());
+
+    doc.body.append(stage, close);
+
+    state.docPip = {
+      win,
+      video,
+      parent,
+      placeholder,
+      originalStyle,
+      originalControls,
+    };
+
+    win.addEventListener('pagehide', () => {
+      try {
+        if (placeholder.parentNode) {
+          placeholder.parentNode.insertBefore(video, placeholder);
+        } else if (parent && parent.isConnected) {
+          parent.appendChild(video);
+        } else if (document.body) {
+          document.body.appendChild(video);
+        }
+        placeholder.remove();
+        video.style.cssText = originalStyle;
+        video.controls = originalControls;
+        video.play().catch(() => {});
+      } catch {
+        /* The page may already be gone. */
+      }
+      state.docPip = null;
+    });
+  }
+
+  /* ------------------------------------------------------------------ *
+   * In-page button (optional, gives Document PiP a real user gesture)
+   * ------------------------------------------------------------------ */
+
+  function ensureOverlay() {
+    if (state.overlay || window !== window.top || !document.documentElement) return;
+
+    const host = document.createElement('div');
+    host.style.cssText =
+      'position:fixed;right:18px;bottom:18px;z-index:2147483647;pointer-events:auto;';
+    const root = host.attachShadow({ mode: 'closed' });
+
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.title = 'Pop the largest video out of this page';
+    Object.assign(button.style, {
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: '7px',
+      padding: '9px 13px',
+      border: '1px solid rgba(255,255,255,.14)',
+      borderRadius: '999px',
+      cursor: 'pointer',
+      background: 'linear-gradient(135deg, #4f46e5, #7c3aed)',
+      color: '#fff',
+      font: '600 12px/1 system-ui, -apple-system, "Segoe UI", sans-serif',
+      boxShadow: '0 8px 24px rgba(15, 23, 42, .45)',
+      opacity: '.92',
+    });
+    button.addEventListener('mouseenter', () => {
+      button.style.opacity = '1';
+    });
+    button.addEventListener('mouseleave', () => {
+      button.style.opacity = '.92';
+    });
+
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('aria-hidden', 'true');
+    Object.assign(svg.style, { width: '13px', height: '13px' });
+
+    const screen = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    screen.setAttribute('x', '1.2');
+    screen.setAttribute('y', '2.2');
+    screen.setAttribute('width', '13.6');
+    screen.setAttribute('height', '9.6');
+    screen.setAttribute('rx', '1.6');
+    screen.setAttribute('stroke', 'currentColor');
+    screen.setAttribute('stroke-width', '1.3');
+
+    const inset = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    inset.setAttribute('x', '8.4');
+    inset.setAttribute('y', '8');
+    inset.setAttribute('width', '5.2');
+    inset.setAttribute('height', '4.4');
+    inset.setAttribute('rx', '.9');
+    inset.setAttribute('fill', 'currentColor');
+
+    svg.append(screen, inset);
+
+    const label = document.createElement('span');
+    label.textContent = 'PiP';
+    button.append(svg, label);
+
+    button.addEventListener('click', async () => {
+      const best = scan()[0];
+      if (!best) {
+        label.textContent = 'No video';
+        setTimeout(() => {
+          label.textContent = 'PiP';
+        }, 1600);
+        return;
+      }
+      const video = findVideo(best.id);
+      if (!video) return;
+      try {
+        await enterDocumentPip(video);
+      } catch {
+        try {
+          await enterNative(video);
+        } catch {
+          button.title =
+            'Could not open PiP here. Use the toolbar popup and choose Capture mode.';
+        }
+      }
+    });
+
+    root.append(button);
+    document.documentElement.appendChild(host);
+    state.overlay = host;
+  }
+
+  function removeOverlay() {
+    if (state.overlay) {
+      state.overlay.remove();
+      state.overlay = null;
+    }
+  }
+
+  function applySettings() {
+    if (state.settings.showOverlayButton) ensureOverlay();
+    else removeOverlay();
+  }
+
+  async function loadSettings() {
+    try {
+      const stored = await chrome.storage.sync.get(DEFAULTS);
+      state.settings = { ...DEFAULTS, ...stored };
+    } catch {
+      /* Extension context can be invalidated while a page is open. */
+    }
+    applySettings();
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Commands from the background worker
+   * ------------------------------------------------------------------ */
+
+  async function enterPip(message) {
+    const video = findVideo(message.candidateId);
+    if (!video) {
+      return {
+        ok: false,
+        code: 'not-found',
+        message: 'That video is no longer on the page. Refresh the list and try again.',
+      };
+    }
+
+    if (message.mode === 'document') {
+      try {
+        await enterDocumentPip(video);
+        return { ok: true, method: 'document' };
+      } catch (err) {
+        return {
+          ok: false,
+          code: (err && err.name) || 'error',
+          message: friendlyError(err),
+          canDocumentPip: false,
+        };
+      }
+    }
+
+    try {
+      await enterNative(video);
+      return { ok: true, method: 'native' };
+    } catch (err) {
+      const localRect = clampRect(video.getBoundingClientRect());
+      return {
+        ok: false,
+        code: (err && err.name) || 'error',
+        message: friendlyError(err),
+        canDocumentPip: 'documentPictureInPicture' in window,
+        rect: localRect,
+        tabRect: tabRectFor(localRect),
+        viewport: viewportInfo(),
+        title: document.title,
+      };
+    }
+  }
+
+  async function togglePip() {
+    if (document.pictureInPictureElement) {
+      await document.exitPictureInPicture().catch(() => {});
+      return { ok: true, method: 'native', action: 'exit' };
+    }
+    if (state.docPip) {
+      state.docPip.win.close();
+      return { ok: true, method: 'document', action: 'exit' };
+    }
+    const best = scan()[0];
+    if (!best) {
+      return { ok: false, code: 'no-video', message: 'No video found on this page.' };
+    }
+    return enterPip({ candidateId: best.id });
+  }
+
+  function rectFor(candidateId) {
+    const video = candidateId ? findVideo(candidateId) : null;
+    const localRect = video
+      ? clampRect(video.getBoundingClientRect())
+      : { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
+
+    const tabRect = video ? tabRectFor(localRect) : localRect;
+    return {
+      ok: true,
+      rect: tabRect,
+      viewport: tabRect ? tabViewportInfo() : null,
+      title: document.title,
+    };
+  }
+
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (!message || typeof message !== 'object') return undefined;
+
+    switch (message.type) {
+      case 'SCAN':
+        sendResponse({
+          candidates: scan(),
+          viewport: viewportInfo(),
+          url: location.href,
+        });
+        return undefined;
+
+      case 'ENTER_PIP':
+        enterPip(message)
+          .then(sendResponse)
+          .catch((err) =>
+            sendResponse({
+              ok: false,
+              code: 'error',
+              message: friendlyError(err),
+            })
+          );
+        return true;
+
+      case 'TOGGLE_PIP':
+        togglePip()
+          .then(sendResponse)
+          .catch((err) =>
+            sendResponse({
+              ok: false,
+              code: 'error',
+              message: friendlyError(err),
+            })
+          );
+        return true;
+
+      case 'GET_RECT':
+        sendResponse(rectFor(message.candidateId));
+        return undefined;
+
+      default:
+        return undefined;
+    }
+  });
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'sync') return;
+    for (const [key, change] of Object.entries(changes)) {
+      state.settings[key] = change.newValue;
+    }
+    applySettings();
+  });
+
+  globalThis.__universalPip = { scan, enterNative, enterDocumentPip };
+
+  loadSettings();
+})();

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Universal PiP — Capture</title>
+    <link rel="stylesheet" href="player.css" />
+  </head>
+  <body>
+    <div id="stage" class="stage">
+      <video id="capture" autoplay playsinline></video>
+      <div id="error" class="error hidden">
+        <div class="error-card">
+          <div class="error-icon">!</div>
+          <p id="errorText">Capture ended.</p>
+          <button id="errorClose" type="button" class="btn primary">Close window</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="bar">
+      <span id="dot" class="dot" title="Capturing"></span>
+      <span id="label" class="label">Starting capture…</span>
+      <span class="spacer"></span>
+      <button id="mute" class="btn icon" type="button" title="Mute / unmute">Sound</button>
+      <button id="top" class="btn" type="button" title="Pop into an always-on-top window">Always on top</button>
+      <button id="refit" class="btn icon" type="button" title="Re-fit to the video">Fit</button>
+      <button id="close" class="btn icon danger" type="button" title="Stop capture and close">✕</button>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+
+    <script src="player.js"></script>
+  </body>
+</html>

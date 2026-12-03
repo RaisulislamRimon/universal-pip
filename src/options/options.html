@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Universal PiP — Settings</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <div class="wrap">
+      <header class="head">
+        <div class="logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <rect x="2.5" y="4" width="19" height="13.5" rx="2.4" stroke="currentColor" stroke-width="1.6" />
+            <rect x="12" y="11.4" width="7.4" height="5.4" rx="1.2" fill="currentColor" />
+          </svg>
+        </div>
+        <div>
+          <h1>Universal PiP</h1>
+          <p class="sub">Settings <span id="version" class="version"></span></p>
+        </div>
+      </header>
+
+      <section class="card">
+        <h2>Page controls</h2>
+
+        <label class="row">
+          <span class="row-text">
+            <span class="row-title">Show a PiP button on every page</span>
+            <span class="row-help">
+              Adds a small floating button in the bottom-right corner. Clicking it opens
+              <strong>Document Picture-in-Picture</strong>, which can show custom players and
+              non-video content. Document PiP requires a real click inside the page, which is
+              exactly what this button provides.
+            </span>
+          </span>
+          <input id="showOverlayButton" type="checkbox" class="switch" />
+        </label>
+      </section>
+
+      <section class="card">
+        <h2>Capture mode</h2>
+
+        <label class="row">
+          <span class="row-text">
+            <span class="row-title">Mute the original tab while capturing</span>
+            <span class="row-help">
+              Capture mode plays the tab's audio in the floating window. Muting the source tab
+              prevents an echo. It is unmuted automatically when the capture stops.
+            </span>
+          </span>
+          <input id="muteSource" type="checkbox" class="switch" />
+        </label>
+
+        <label class="row">
+          <span class="row-text">
+            <span class="row-title">Crop padding</span>
+            <span class="row-help">
+              Extra pixels of the page kept around the video region. Useful for players with
+              controls or rounded frames. Range: 0–40 px.
+            </span>
+          </span>
+          <input id="capturePadding" type="number" min="0" max="40" step="2" class="number" />
+        </label>
+      </section>
+
+      <section class="card">
+        <h2>Keyboard</h2>
+        <div class="row static">
+          <span class="row-text">
+            <span class="row-title">Toggle the largest video</span>
+            <span class="row-help">
+              Press <kbd>Alt</kbd> + <kbd>P</kbd> on any page. Change it at
+              <code>chrome://extensions/shortcuts</code>.
+            </span>
+          </span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>How it decides</h2>
+        <ol class="steps">
+          <li><strong>Native PiP</strong> for real video elements, including videos in open shadow DOM and iframes. Best quality, works with DRM.</li>
+          <li><strong>Capture mode</strong> for canvas players, protected players, closed shadow DOM, and anything else. It records the tab's visible pixels and shows them in a floating window.</li>
+          <li><strong>Document PiP</strong> from the in-page button when you want a custom always-on-top window.</li>
+        </ol>
+        <p class="note">
+          Capture mode cannot capture DRM-protected frames (they render black). For Netflix,
+          Disney+, and similar services, use native PiP.
+        </p>
+      </section>
+
+      <footer class="foot">
+        <button id="reset" class="btn ghost" type="button">Reset to defaults</button>
+        <span class="spacer"></span>
+        <span id="saved" class="saved">Saved</span>
+      </footer>
+    </div>
+
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

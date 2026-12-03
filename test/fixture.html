@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Universal PiP — test page</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b1120;
+        --panel: #111a2e;
+        --line: rgba(148, 163, 184, 0.18);
+        --text: #e6ecf7;
+        --muted: #93a1b8;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 28px;
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      h1 { margin: 0 0 4px; font-size: 22px; }
+      .sub { margin: 0 0 24px; color: var(--muted); }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+        gap: 16px;
+      }
+      .panel {
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        background: var(--panel);
+        padding: 14px;
+      }
+      .panel h2 { margin: 0 0 4px; font-size: 14px; }
+      .panel p { margin: 0 0 10px; color: var(--muted); font-size: 12px; }
+      video, canvas.demo {
+        display: block;
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        background: #000;
+        border-radius: 8px;
+      }
+      .badge {
+        display: inline-block;
+        margin-top: 8px;
+        padding: 2px 7px;
+        border-radius: 999px;
+        border: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 10.5px;
+      }
+      iframe { width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 8px; background: #000; }
+      .tall { height: 160vh; display: grid; place-items: center; color: #475569; font-size: 12px; }
+      code { color: #c7d2fe; }
+    </style>
+  </head>
+  <body>
+    <h1>Universal PiP test page</h1>
+    <p class="sub">
+      Everything here is generated locally with <code>canvas.captureStream()</code>. No network needed.
+    </p>
+
+    <div class="grid">
+      <section class="panel">
+        <h2>1. Standard video</h2>
+        <p>Normal <code>&lt;video&gt;</code> in the light DOM. Native PiP should work.</p>
+        <div id="standard"></div>
+        <span class="badge">native PiP</span>
+      </section>
+
+      <section class="panel">
+        <h2>2. Open shadow DOM</h2>
+        <p>The video lives inside an open shadow root. Naive extensions miss this.</p>
+        <div id="shadowHost"></div>
+        <span class="badge">shadow DOM</span>
+      </section>
+
+      <section class="panel">
+        <h2>3. PiP disabled by the page</h2>
+        <p>Has <code>disablepictureinpicture</code>. The extension should remove it and still work.</p>
+        <div id="disabled"></div>
+        <span class="badge">disablePictureInPicture</span>
+      </section>
+
+      <section class="panel">
+        <h2>4. Canvas only (no video)</h2>
+        <p>No media element at all. Only Capture mode can pop this out.</p>
+        <canvas id="demoCanvas" class="demo" width="640" height="360"></canvas>
+        <span class="badge">capture mode</span>
+      </section>
+
+      <section class="panel">
+        <h2>5. Same-origin iframe</h2>
+        <p>Video inside an <code>about:srcdoc</code> iframe. The popup should list it as embedded.</p>
+        <iframe id="frame" title="embedded test"></iframe>
+        <span class="badge">iframe</span>
+      </section>
+
+      <section class="panel">
+        <h2>6. Small preview video</h2>
+        <p>A small autoplaying preview. The ranking should prefer the big videos.</p>
+        <div id="small" style="width: 140px"></div>
+        <span class="badge">ranking</span>
+      </section>
+    </div>
+
+    <div class="tall">Scroll target — use “Re-fit” in capture mode after scrolling.</div>
+
+    <script>
+      // Shared animated source so every video is alive and testable offline.
+      const source = document.createElement("canvas");
+      source.width = 640;
+      source.height = 360;
+      const ctx = source.getContext("2d");
+      let frame = 0;
+
+      function paint() {
+        frame += 1;
+        const t = frame / 60;
+        const hue = (t * 40) % 360;
+        const grad = ctx.createLinearGradient(0, 0, 640, 360);
+        grad.addColorStop(0, `hsl(${hue} 70% 18%)`);
+        grad.addColorStop(1, `hsl(${(hue + 80) % 360} 70% 10%)`);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 640, 360);
+
+        for (let i = 0; i < 5; i += 1) {
+          const x = 320 + Math.cos(t + i * 1.2) * (90 + i * 24);
+          const y = 180 + Math.sin(t * 1.3 + i) * (55 + i * 12);
+          ctx.beginPath();
+          ctx.arc(x, y, 18 + i * 4, 0, Math.PI * 2);
+          ctx.fillStyle = `hsla(${(hue + i * 40) % 360} 90% 65% / 0.75)`;
+          ctx.fill();
+        }
+
+        ctx.fillStyle = "rgba(255,255,255,.92)";
+        ctx.font = "600 30px system-ui, sans-serif";
+        ctx.fillText("Universal PiP", 28, 52);
+        ctx.font = "500 18px ui-monospace, monospace";
+        ctx.fillStyle = "rgba(255,255,255,.6)";
+        ctx.fillText(`frame ${frame} · ${new Date().toLocaleTimeString()}`, 28, 328);
+
+        requestAnimationFrame(paint);
+      }
+      paint();
+
+      const stream = source.captureStream(30);
+
+      function makeVideo(options = {}) {
+        const video = document.createElement("video");
+        video.autoplay = true;
+        video.muted = true;
+        video.playsInline = true;
+        video.controls = true;
+        video.srcObject = stream;
+        if (options.disabled) video.setAttribute("disablepictureinpicture", "");
+        video.style.width = "100%";
+        return video;
+      }
+
+      document.getElementById("standard").appendChild(makeVideo());
+
+      const shadowHost = document.getElementById("shadowHost");
+      const shadowRoot = shadowHost.attachShadow({ mode: "open" });
+      shadowRoot.appendChild(makeVideo());
+
+      document.getElementById("disabled").appendChild(makeVideo({ disabled: true }));
+
+      document.getElementById("small").appendChild(makeVideo());
+
+      // Canvas-only animation for capture-mode testing.
+      const demo = document.getElementById("demoCanvas");
+      const dctx = demo.getContext("2d");
+      let demoFrame = 0;
+      (function paintDemo() {
+        demoFrame += 1;
+        const t = demoFrame / 60;
+        dctx.fillStyle = "#080d1a";
+        dctx.fillRect(0, 0, demo.width, demo.height);
+        dctx.strokeStyle = "rgba(99,102,241,.35)";
+        dctx.lineWidth = 1;
+        for (let x = 0; x < demo.width; x += 40) {
+          dctx.beginPath();
+          dctx.moveTo(x, 0);
+          dctx.lineTo(x, demo.height);
+          dctx.stroke();
+        }
+        for (let y = 0; y < demo.height; y += 40) {
+          dctx.beginPath();
+          dctx.moveTo(0, y);
+          dctx.lineTo(demo.width, y);
+          dctx.stroke();
+        }
+        const x = 320 + Math.cos(t) * 180;
+        const y = 180 + Math.sin(t * 1.4) * 90;
+        const glow = dctx.createRadialGradient(x, y, 0, x, y, 120);
+        glow.addColorStop(0, "rgba(139,92,246,.95)");
+        glow.addColorStop(1, "rgba(139,92,246,0)");
+        dctx.fillStyle = glow;
+        dctx.fillRect(0, 0, demo.width, demo.height);
+        dctx.fillStyle = "#fff";
+        dctx.font = "600 22px system-ui, sans-serif";
+        dctx.fillText("Canvas player — no <video>", 26, 44);
+        requestAnimationFrame(paintDemo);
+      })();
+
+      // Same-origin iframe with its own canvas-generated video.
+      const frameDoc = document.getElementById("frame");
+      frameDoc.srcdoc = `<!doctype html>
+        <html><head><meta charset="utf-8"><style>
+          html,body{margin:0;height:100%;background:#000;overflow:hidden}
+          video{width:100%;height:100%;object-fit:cover;display:block}
+        </style></head><body>
+        <video id="v" autoplay muted playsinline controls></video>
+        <script>
+          const c = document.createElement("canvas");
+          c.width = 480; c.height = 270;
+          const x = c.getContext("2d");
+          let f = 0;
+          (function draw(){
+            f += 1;
+            x.fillStyle = "#0f172a";
+            x.fillRect(0,0,480,270);
+            x.fillStyle = "#22d3ee";
+            x.beginPath();
+            x.arc(240 + Math.cos(f/40)*120, 135 + Math.sin(f/30)*70, 34, 0, Math.PI*2);
+            x.fill();
+            x.fillStyle = "#fff";
+            x.font = "600 20px system-ui, sans-serif";
+            x.fillText("iframe video", 20, 40);
+            requestAnimationFrame(draw);
+          })();
+          document.getElementById("v").srcObject = c.captureStream(30);
+        <\/script></body></html>`;
+    </script>
+  </body>
+</html>
