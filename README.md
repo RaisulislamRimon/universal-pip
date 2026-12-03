@@ -23,7 +23,7 @@ Requires Chrome/Edge 116+ (Document Picture-in-Picture).
 
 ## Use
 
-- **Hover button** — point at any video and a small PiP button appears in the corner chosen in Settings (top-right by default). Clicking it tries native PiP first, then Document PiP. Turn it off with *Show a PiP button when hovering a video*; change the corner with *Hover button position*.
+- **Hover button** — point at any video and a small PiP button appears wherever you choose in Settings (top-right by default). There are eight positions: four corners and four edge centers. Clicking it tries native PiP first, then Document PiP. Turn it off with *Show a PiP button when hovering a video*; change the position with *Hover button position*.
 - **Toolbar popup** — lists every video on the page (including iframes and shadow DOM). The top result is marked **Best**. Click **Picture-in-Picture** or **Capture**.
 - **Keyboard** — `Alt+P` toggles PiP on the largest video. Change it at `chrome://extensions/shortcuts`.
 - **Capture whole tab** — works even when there is no `<video>` at all (canvas players, WebGL, closed shadow DOM).

@@ -29,9 +29,13 @@
   const VIDEO_BUTTON_MIN_HEIGHT = 120;
   const VIDEO_BUTTON_POSITIONS = [
     'top-left',
+    'top-center',
     'top-right',
-    'bottom-left',
+    'right-center',
     'bottom-right',
+    'bottom-center',
+    'bottom-left',
+    'left-center',
   ];
 
   const state = {
@@ -643,12 +647,47 @@
     const margin = VIDEO_BUTTON_MARGIN;
     const maxLeft = Math.max(margin, window.innerWidth - VIDEO_BUTTON_SIZE - margin);
     const maxTop = Math.max(margin, window.innerHeight - VIDEO_BUTTON_SIZE - margin);
-    const left = position.endsWith('left')
-      ? rect.left + margin
-      : rect.right - VIDEO_BUTTON_SIZE - margin;
-    const top = position.startsWith('top')
-      ? rect.top + margin
-      : rect.bottom - VIDEO_BUTTON_SIZE - margin;
+    const centerLeft = rect.left + (rect.width - VIDEO_BUTTON_SIZE) / 2;
+    const centerTop = rect.top + (rect.height - VIDEO_BUTTON_SIZE) / 2;
+    let left;
+    let top;
+
+    switch (position) {
+      case 'top-left':
+        left = rect.left + margin;
+        top = rect.top + margin;
+        break;
+      case 'top-center':
+        left = centerLeft;
+        top = rect.top + margin;
+        break;
+      case 'right-center':
+        left = rect.right - VIDEO_BUTTON_SIZE - margin;
+        top = centerTop;
+        break;
+      case 'bottom-right':
+        left = rect.right - VIDEO_BUTTON_SIZE - margin;
+        top = rect.bottom - VIDEO_BUTTON_SIZE - margin;
+        break;
+      case 'bottom-center':
+        left = centerLeft;
+        top = rect.bottom - VIDEO_BUTTON_SIZE - margin;
+        break;
+      case 'bottom-left':
+        left = rect.left + margin;
+        top = rect.bottom - VIDEO_BUTTON_SIZE - margin;
+        break;
+      case 'left-center':
+        left = rect.left + margin;
+        top = centerTop;
+        break;
+      case 'top-right':
+      default:
+        left = rect.right - VIDEO_BUTTON_SIZE - margin;
+        top = rect.top + margin;
+        break;
+    }
+
     hover.button.style.left = `${Math.round(clamp(left, margin, maxLeft))}px`;
     hover.button.style.top = `${Math.round(clamp(top, margin, maxTop))}px`;
   }

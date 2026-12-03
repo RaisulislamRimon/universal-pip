@@ -1,8 +1,12 @@
 export const VIDEO_BUTTON_POSITIONS = [
   'top-left',
+  'top-center',
   'top-right',
-  'bottom-left',
+  'right-center',
   'bottom-right',
+  'bottom-center',
+  'bottom-left',
+  'left-center',
 ];
 
 export const DEFAULT_SETTINGS = {
