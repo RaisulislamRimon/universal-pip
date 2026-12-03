@@ -3,6 +3,7 @@ import { DEFAULT_SETTINGS, loadSettings, saveSettings } from '../shared/settings
 const $ = (id) => document.getElementById(id);
 
 const fields = {
+  showVideoButton: $('showVideoButton'),
   showOverlayButton: $('showOverlayButton'),
   muteSource: $('muteSource'),
   capturePadding: $('capturePadding'),
@@ -29,6 +30,7 @@ function readPadding() {
 }
 
 function apply(settings) {
+  fields.showVideoButton.checked = Boolean(settings.showVideoButton);
   fields.showOverlayButton.checked = Boolean(settings.showOverlayButton);
   fields.muteSource.checked = Boolean(settings.muteSource);
   fields.capturePadding.value = String(settings.capturePadding ?? 0);
@@ -40,6 +42,10 @@ async function init() {
 
   const manifest = chrome.runtime.getManifest();
   $('version').textContent = `v${manifest.version}`;
+
+  fields.showVideoButton.addEventListener('change', () =>
+    persist({ showVideoButton: fields.showVideoButton.checked })
+  );
 
   fields.showOverlayButton.addEventListener('change', () =>
     persist({ showOverlayButton: fields.showOverlayButton.checked })

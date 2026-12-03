@@ -13,6 +13,7 @@ const CAPTURE_PREFIX = 'capture:';
 const MUTE_PREFIX = 'muted:';
 
 const DEFAULTS = {
+  showVideoButton: true,
   showOverlayButton: false,
   muteSource: true,
   capturePadding: 0,

@@ -16,16 +16,23 @@
   globalThis.__universalPipLoaded = true;
 
   const DEFAULTS = {
+    showVideoButton: true,
     showOverlayButton: false,
     muteSource: true,
     capturePadding: 0,
   };
+
+  const VIDEO_BUTTON_SIZE = 32;
+  const VIDEO_BUTTON_MARGIN = 8;
+  const VIDEO_BUTTON_MIN_WIDTH = 220;
+  const VIDEO_BUTTON_MIN_HEIGHT = 120;
 
   const state = {
     ids: new WeakMap(),
     seq: 1,
     settings: { ...DEFAULTS },
     overlay: null,
+    videoHover: null,
     docPip: null,
   };
 
@@ -458,30 +465,7 @@
       button.style.opacity = '.92';
     });
 
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 16 16');
-    svg.setAttribute('fill', 'none');
-    svg.setAttribute('aria-hidden', 'true');
-    Object.assign(svg.style, { width: '13px', height: '13px' });
-
-    const screen = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-    screen.setAttribute('x', '1.2');
-    screen.setAttribute('y', '2.2');
-    screen.setAttribute('width', '13.6');
-    screen.setAttribute('height', '9.6');
-    screen.setAttribute('rx', '1.6');
-    screen.setAttribute('stroke', 'currentColor');
-    screen.setAttribute('stroke-width', '1.3');
-
-    const inset = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-    inset.setAttribute('x', '8.4');
-    inset.setAttribute('y', '8');
-    inset.setAttribute('width', '5.2');
-    inset.setAttribute('height', '4.4');
-    inset.setAttribute('rx', '.9');
-    inset.setAttribute('fill', 'currentColor');
-
-    svg.append(screen, inset);
+    const svg = createPipGlyph(13);
 
     const label = document.createElement('span');
     label.textContent = 'PiP';
@@ -522,9 +506,406 @@
     }
   }
 
+  /* ------------------------------------------------------------------ *
+   * Hover control (appears over the video the pointer is on)
+   * ------------------------------------------------------------------ */
+
+  function pageFullscreen() {
+    if (document.fullscreenElement) return true;
+    try {
+      return Boolean(window.top.document.fullscreenElement);
+    } catch {
+      return false;
+    }
+  }
+
+  function hoverEligible(video) {
+    if (!video || !video.isConnected) return false;
+    if (!state.settings.showVideoButton) return false;
+    if (document.pictureInPictureElement === video) return false;
+    if (state.docPip && state.docPip.video === video) return false;
+    if (pageFullscreen()) return false;
+    if (video.readyState < 1) return false;
+
+    const { rect, visible } = visibility(video);
+    if (!visible) return false;
+    return rect.width >= VIDEO_BUTTON_MIN_WIDTH && rect.height >= VIDEO_BUTTON_MIN_HEIGHT;
+  }
+
+  /**
+   * Finds the video under the pointer. The composed path catches videos inside
+   * open shadow roots; elementsFromPoint catches videos under player overlays.
+   */
+  function videoAtPoint(x, y, path) {
+    for (const node of path || []) {
+      if (node && node.tagName === 'VIDEO') return node;
+    }
+    let stack = [];
+    try {
+      stack = document.elementsFromPoint(x, y);
+    } catch {
+      stack = [];
+    }
+    for (const node of stack) {
+      if (node && node.tagName === 'VIDEO') return node;
+    }
+    return null;
+  }
+
+  function createPipGlyph(size = 15) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('aria-hidden', 'true');
+    Object.assign(svg.style, { width: `${size}px`, height: `${size}px` });
+
+    const screen = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    screen.setAttribute('x', '1.2');
+    screen.setAttribute('y', '2.2');
+    screen.setAttribute('width', '13.6');
+    screen.setAttribute('height', '9.6');
+    screen.setAttribute('rx', '1.6');
+    screen.setAttribute('stroke', 'currentColor');
+    screen.setAttribute('stroke-width', '1.3');
+
+    const inset = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    inset.setAttribute('x', '8.4');
+    inset.setAttribute('y', '8');
+    inset.setAttribute('width', '5.2');
+    inset.setAttribute('height', '4.4');
+    inset.setAttribute('rx', '.9');
+    inset.setAttribute('fill', 'currentColor');
+
+    svg.append(screen, inset);
+    return svg;
+  }
+
+  function hoverFailureMessage(err) {
+    const name = err && err.name ? err.name : '';
+    if (name === 'NotAllowedError') {
+      return 'This page blocked Picture-in-Picture for that click. Open the toolbar popup to use Capture mode.';
+    }
+    if (name === 'NotSupportedError') {
+      return 'This player does not expose a normal video element. Open the toolbar popup to use Capture mode.';
+    }
+    return 'Picture-in-Picture could not start here. Open the toolbar popup to use Capture mode.';
+  }
+
+  function setVideoHoverVisible(hover, visible) {
+    if (!hover) return;
+    const style = hover.button.style;
+    style.opacity = visible ? '1' : '0';
+    style.visibility = visible ? 'visible' : 'hidden';
+    style.pointerEvents = visible ? 'auto' : 'none';
+    style.transform = visible ? 'scale(1)' : 'scale(.85)';
+    hover.button.classList.toggle('upip-show', visible);
+  }
+
+  function setVideoHoverHintVisible(hover, visible) {
+    if (!hover) return;
+    const style = hover.hint.style;
+    style.opacity = visible ? '1' : '0';
+    style.visibility = visible ? 'visible' : 'hidden';
+    style.transform = visible ? 'translate(-50%, 0)' : 'translate(-50%, 8px)';
+    hover.hint.classList.toggle('upip-show', visible);
+  }
+
+  function showVideoHoverHint(message) {
+    const hover = state.videoHover;
+    if (!hover) return;
+    hover.hint.textContent = message;
+    setVideoHoverHintVisible(hover, true);
+    clearTimeout(hover.hintTimer);
+    hover.hintTimer = setTimeout(() => {
+      setVideoHoverHintVisible(hover, false);
+    }, 4200);
+  }
+
+  function positionVideoHover(hover) {
+    if (!hover || !hover.video) return;
+    const rect = hover.video.getBoundingClientRect();
+    const maxLeft = Math.max(4, window.innerWidth - VIDEO_BUTTON_SIZE - 4);
+    const maxTop = Math.max(4, window.innerHeight - VIDEO_BUTTON_SIZE - 4);
+    const left = clamp(
+      rect.right - VIDEO_BUTTON_SIZE - VIDEO_BUTTON_MARGIN,
+      4,
+      maxLeft
+    );
+    const top = clamp(rect.top + VIDEO_BUTTON_MARGIN, 4, maxTop);
+    hover.button.style.left = `${Math.round(left)}px`;
+    hover.button.style.top = `${Math.round(top)}px`;
+  }
+
+  function showVideoHover(video) {
+    const hover = state.videoHover;
+    if (!hover) return;
+    clearTimeout(hover.hideTimer);
+    hover.hideTimer = 0;
+    hover.video = video;
+    positionVideoHover(hover);
+    setVideoHoverVisible(hover, true);
+  }
+
+  function scheduleVideoHoverHide(hover) {
+    if (!hover || hover.hideTimer) return;
+    hover.hideTimer = setTimeout(() => {
+      hover.hideTimer = 0;
+      hideVideoHover();
+    }, 220);
+  }
+
+  function hideVideoHover() {
+    const hover = state.videoHover;
+    if (!hover) return;
+    clearTimeout(hover.hideTimer);
+    hover.hideTimer = 0;
+    hover.video = null;
+    setVideoHoverVisible(hover, false);
+  }
+
+  function ensureVideoHover() {
+    if (state.videoHover || !document.documentElement) return;
+
+    const host = document.createElement('div');
+    host.style.cssText =
+      'position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
+    const root = host.attachShadow({ mode: 'closed' });
+
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'upip-video-button';
+    button.title = 'Picture-in-Picture';
+    button.setAttribute('aria-label', 'Picture-in-Picture');
+    button.style.cssText = [
+      'all: initial',
+      'position: fixed',
+      'left: 0',
+      'top: 0',
+      'display: grid',
+      'place-items: center',
+      'box-sizing: border-box',
+      `width: ${VIDEO_BUTTON_SIZE}px`,
+      `height: ${VIDEO_BUTTON_SIZE}px`,
+      'padding: 0',
+      'margin: 0',
+      'border: 1px solid rgba(255, 255, 255, .22)',
+      'border-radius: 9px',
+      'background: rgba(9, 13, 24, .78)',
+      'color: #fff',
+      'cursor: pointer',
+      'opacity: 0',
+      'visibility: hidden',
+      'pointer-events: none',
+      'transform: scale(.85)',
+      'transition: opacity .12s ease, transform .12s ease, background .12s ease',
+      'box-shadow: 0 6px 18px rgba(0, 0, 0, .45)',
+      '-webkit-backdrop-filter: blur(8px)',
+      'backdrop-filter: blur(8px)',
+      '-webkit-appearance: none',
+      'appearance: none',
+    ].join(';') + ';';
+    button.append(createPipGlyph());
+
+    const hint = document.createElement('div');
+    hint.className = 'upip-hint';
+    hint.setAttribute('role', 'status');
+    hint.style.cssText = [
+      'all: initial',
+      'position: fixed',
+      'left: 50%',
+      'bottom: 22px',
+      'box-sizing: border-box',
+      'max-width: min(440px, calc(100vw - 32px))',
+      'padding: 10px 14px',
+      'border: 1px solid rgba(255, 255, 255, .16)',
+      'border-radius: 10px',
+      'background: rgba(9, 13, 24, .94)',
+      'color: #e7ecff',
+      'font: 600 12px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif',
+      'text-align: center',
+      'box-shadow: 0 10px 30px rgba(0, 0, 0, .5)',
+      'opacity: 0',
+      'visibility: hidden',
+      'pointer-events: none',
+      'transform: translate(-50%, 8px)',
+      'transition: opacity .16s ease, transform .16s ease',
+    ].join(';') + ';';
+
+    const hover = {
+      host,
+      root,
+      button,
+      hint,
+      video: null,
+      pending: null,
+      hideTimer: 0,
+      hintTimer: 0,
+      move: 0,
+      frame: 0,
+    };
+
+    hover.onPointerMove = (event) => {
+      if (event.pointerType && event.pointerType !== 'mouse') return;
+      const path = event.composedPath();
+      if (path.includes(host)) {
+        // The pointer is on the control itself; keep the current target.
+        clearTimeout(hover.hideTimer);
+        hover.hideTimer = 0;
+        return;
+      }
+
+      hover.pending = {
+        x: event.clientX,
+        y: event.clientY,
+        path,
+      };
+      if (hover.move) return;
+      hover.move = requestAnimationFrame(() => {
+        hover.move = 0;
+        const next = hover.pending;
+        if (!next) return;
+        const video = videoAtPoint(next.x, next.y, next.path);
+        if (video && hoverEligible(video)) {
+          showVideoHover(video);
+        } else {
+          scheduleVideoHoverHide(hover);
+        }
+      });
+    };
+
+    hover.onFocusIn = (event) => {
+      const video = (event.composedPath() || []).find(
+        (node) => node && node.tagName === 'VIDEO'
+      );
+      if (video && hoverEligible(video)) showVideoHover(video);
+    };
+
+    hover.onFocusOut = () => {
+      if (hover.video) scheduleVideoHoverHide(hover);
+    };
+
+    hover.onScroll = () => {
+      if (!hover.video || hover.frame) return;
+      hover.frame = requestAnimationFrame(() => {
+        hover.frame = 0;
+        if (!hover.video) return;
+        if (!hoverEligible(hover.video)) {
+          hideVideoHover();
+          return;
+        }
+        positionVideoHover(hover);
+      });
+    };
+
+    hover.onPointerLeave = (event) => {
+      if (event.relatedTarget) return;
+      scheduleVideoHoverHide(hover);
+    };
+
+    hover.onPageHide = () => hideVideoHover();
+
+    hover.onButtonPointerDown = (event) => {
+      event.stopPropagation();
+    };
+
+    hover.onButtonClick = async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const video = hover.video;
+      if (!video) return;
+
+      // Hide before entering PiP so the control never ends up in the frame.
+      hideVideoHover();
+
+      try {
+        await enterNative(video);
+        return;
+      } catch (nativeError) {
+        try {
+          await enterDocumentPip(video);
+          return;
+        } catch {
+          showVideoHoverHint(hoverFailureMessage(nativeError));
+        }
+      }
+    };
+
+    root.append(button, hint);
+
+    button.addEventListener('mouseenter', () => {
+      button.style.background = 'rgba(79, 70, 229, .92)';
+      button.style.borderColor = 'rgba(255, 255, 255, .4)';
+    });
+    button.addEventListener('mouseleave', () => {
+      button.style.background = 'rgba(9, 13, 24, .78)';
+      button.style.borderColor = 'rgba(255, 255, 255, .22)';
+    });
+    button.addEventListener('focus', () => {
+      clearTimeout(hover.hideTimer);
+      hover.hideTimer = 0;
+    });
+    button.addEventListener('blur', () => scheduleVideoHoverHide(hover));
+
+    button.addEventListener('pointerdown', hover.onButtonPointerDown, true);
+    button.addEventListener('click', hover.onButtonClick);
+    document.addEventListener('pointermove', hover.onPointerMove, true);
+    document.addEventListener('focusin', hover.onFocusIn, true);
+    document.addEventListener('focusout', hover.onFocusOut, true);
+    document.documentElement.addEventListener(
+      'pointerleave',
+      hover.onPointerLeave,
+      true
+    );
+    window.addEventListener('scroll', hover.onScroll, {
+      capture: true,
+      passive: true,
+    });
+    window.addEventListener('resize', hover.onScroll, { passive: true });
+    document.addEventListener('fullscreenchange', hover.onPageHide, true);
+    document.addEventListener('webkitfullscreenchange', hover.onPageHide, true);
+    document.addEventListener('enterpictureinpicture', hover.onPageHide, true);
+
+    document.documentElement.appendChild(host);
+    state.videoHover = hover;
+  }
+
+  function removeVideoHover() {
+    const hover = state.videoHover;
+    if (!hover) return;
+    state.videoHover = null;
+
+    clearTimeout(hover.hideTimer);
+    clearTimeout(hover.hintTimer);
+    cancelAnimationFrame(hover.move);
+    cancelAnimationFrame(hover.frame);
+
+    hover.button.removeEventListener('pointerdown', hover.onButtonPointerDown, true);
+    hover.button.removeEventListener('click', hover.onButtonClick);
+    document.removeEventListener('pointermove', hover.onPointerMove, true);
+    document.removeEventListener('focusin', hover.onFocusIn, true);
+    document.removeEventListener('focusout', hover.onFocusOut, true);
+    if (document.documentElement) {
+      document.documentElement.removeEventListener(
+        'pointerleave',
+        hover.onPointerLeave,
+        true
+      );
+    }
+    window.removeEventListener('scroll', hover.onScroll, true);
+    window.removeEventListener('resize', hover.onScroll);
+    document.removeEventListener('fullscreenchange', hover.onPageHide, true);
+    document.removeEventListener('webkitfullscreenchange', hover.onPageHide, true);
+    document.removeEventListener('enterpictureinpicture', hover.onPageHide, true);
+
+    hover.host.remove();
+  }
+
   function applySettings() {
     if (state.settings.showOverlayButton) ensureOverlay();
     else removeOverlay();
+
+    if (state.settings.showVideoButton) ensureVideoHover();
+    else removeVideoHover();
   }
 
   async function loadSettings() {
@@ -667,7 +1048,34 @@
     applySettings();
   });
 
-  globalThis.__universalPip = { scan, enterNative, enterDocumentPip };
+  globalThis.__universalPip = {
+    scan,
+    enterNative,
+    enterDocumentPip,
+    hoverInfo() {
+      const hover = state.videoHover;
+      if (!hover) return null;
+      const rect = hover.video ? hover.video.getBoundingClientRect() : null;
+      return {
+        attached: hover.host.isConnected,
+        buttonVisible: hover.button.classList.contains('upip-show'),
+        hasVideo: Boolean(hover.video),
+        rect: rect
+          ? {
+              left: Math.round(rect.left),
+              top: Math.round(rect.top),
+              width: Math.round(rect.width),
+              height: Math.round(rect.height),
+            }
+          : null,
+        button: {
+          left: hover.button.style.left,
+          top: hover.button.style.top,
+        },
+        hint: hover.hint.classList.contains('upip-show') ? hover.hint.textContent : '',
+      };
+    },
+  };
 
   loadSettings();
 })();

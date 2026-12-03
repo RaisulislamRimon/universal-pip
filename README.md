@@ -23,10 +23,13 @@ Requires Chrome/Edge 116+ (Document Picture-in-Picture).
 
 ## Use
 
+- **Hover button** — point at any video and a small PiP button appears in its top-right corner. Clicking it tries native PiP first, then Document PiP. Turn it off with *Show a PiP button when hovering a video* in Settings.
 - **Toolbar popup** — lists every video on the page (including iframes and shadow DOM). The top result is marked **Best**. Click **Picture-in-Picture** or **Capture**.
 - **Keyboard** — `Alt+P` toggles PiP on the largest video. Change it at `chrome://extensions/shortcuts`.
 - **Capture whole tab** — works even when there is no `<video>` at all (canvas players, WebGL, closed shadow DOM).
-- **In-page button** (optional) — enable *Show a PiP button on every page* in Settings. Clicking it uses Document PiP, which needs a real click inside the page.
+- **Corner button** (optional) — enable *Show a PiP button on every page* in Settings. Clicking it uses Document PiP, which needs a real click inside the page.
+
+The hover button is skipped for tiny previews (under 220×120), videos that have not loaded metadata, and anything already in PiP. If both PiP paths fail, a short hint points to Capture mode in the toolbar popup.
 
 Capture mode opens a player window sized to the video, crops it to the video area, and offers **Always on top** (native PiP on the capture). Chrome needs a real click inside the new window for that, so the automatic attempt usually falls back to a hint; one click makes it float. The source tab is muted as soon as the stream is live, so you don't hear the audio twice, and it is unmuted when capture stops. Use **Re-fit** after scrolling the page.
 
@@ -81,7 +84,7 @@ Flow:
 - **DRM (Netflix, Disney+, etc.)** — native PiP works, tab capture usually renders black. Use the native button, not Capture mode.
 - **Cross-origin iframe + Capture** — the iframe's position inside the tab cannot be read, so capture falls back to the whole tab. Same-origin iframes are cropped precisely.
 - **Closed shadow DOM** — JavaScript cannot see inside it. Capture mode still works on the whole tab.
-- **Document PiP needs a user gesture** — a toolbar click does not count for the page, so it is exposed through the optional in-page button.
+- **Document PiP needs a user gesture** — a toolbar click does not count for the page, so it is exposed through the hover button and optional corner button.
 - **Always-on-top needs one click** — PiP requires transient activation in the window that owns the video, and a freshly opened capture window has none. The button always works.
 - **Restricted pages** — `chrome://`, the Web Store, and the PDF viewer cannot be scanned or captured.
 - **Mobile** — Chrome for Android has no page-level PiP API; iOS extensions cannot tab-capture. This is a desktop extension.

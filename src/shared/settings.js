@@ -1,4 +1,5 @@
 export const DEFAULT_SETTINGS = {
+  showVideoButton: true,
   showOverlayButton: false,
   muteSource: true,
   capturePadding: 0,
