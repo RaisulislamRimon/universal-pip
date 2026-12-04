@@ -26,7 +26,7 @@ Requires Chrome/Edge 116+ (Document Picture-in-Picture).
 ## Use
 
 - **Hover button** — point at any video and a small PiP button appears wherever you choose in Settings (top-right by default). There are eight positions: four corners and four edge centers. Clicking it tries native PiP first, then Document PiP. Turn it off with *Show a PiP button when hovering a video*; change the position with *Hover button position*.
-- **Auto PiP on tab switch** (optional) — turn on *Keep a playing video floating when I switch tabs* in Settings. Leaving a tab that is already playing a video makes the extension try native PiP; returning to that tab closes the PiP it opened. PiP that you opened yourself is left alone. This is best-effort (see the limits below).
+- **Auto PiP on tab switch** (on by default) — *Keep a playing video floating when I switch tabs* is enabled in Settings by default. Leaving a tab that is already playing a video makes the extension try native PiP; returning to that tab closes the PiP it opened. PiP that you opened yourself is left alone. This is best-effort (see the limits below); turn it off in Settings if you prefer videos to stay in their tab.
 - **Toolbar popup** — lists every video on the page (including iframes and shadow DOM). The top result is marked **Best**. Click **Picture-in-Picture** or **Capture**.
 - **Keyboard** — `Alt+P` toggles PiP on the largest video. Change it at `chrome://extensions/shortcuts`.
 - **Capture whole tab** — works even when there is no `<video>` at all (canvas players, WebGL, closed shadow DOM).

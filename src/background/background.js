@@ -18,7 +18,7 @@ const DEFAULTS = {
   showVideoButton: true,
   videoButtonPosition: 'top-right',
   showOverlayButton: false,
-  autoPipOnTabSwitch: false,
+  autoPipOnTabSwitch: true,
   muteSource: true,
   capturePadding: 0,
 };
