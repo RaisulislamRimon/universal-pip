@@ -49,6 +49,8 @@
     docPip: null,
     autoPip: null,
     autoAttempt: null,
+    autoFailure: null,
+    notice: null,
   };
 
   const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
@@ -397,6 +399,7 @@
         return { ok: false, code: 'tab-visible' };
       }
       state.autoPip = video;
+      state.autoFailure = null;
       return { ok: true, method: 'native' };
     } catch (err) {
       return {
@@ -426,6 +429,74 @@
     return { ok: true, method: 'native', action: 'exit' };
   }
 
+  /**
+   * Chrome rejects a hidden-tab PiP request when the last click is too old.
+   * Remember that failure so the top frame can explain it when the user
+   * comes back, instead of silently doing nothing.
+   */
+  function noteAutoFailure(result) {
+    if (!result || result.ok) return;
+    if (result.code !== 'NotAllowedError') return;
+    if (document.visibilityState !== 'hidden') return;
+    // A late failure from one frame must not nag the user when another frame
+    // already opened the floating video.
+    if (state.autoPip || document.pictureInPictureElement || state.docPip) return;
+    state.autoFailure = { code: result.code, at: Date.now() };
+  }
+
+  function ensureNotice() {
+    if (state.notice) return state.notice;
+    if (window !== window.top || !document.documentElement) return null;
+
+    const host = document.createElement('div');
+    host.style.cssText =
+      'position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
+    const root = host.attachShadow({ mode: 'closed' });
+
+    const text = document.createElement('div');
+    text.setAttribute('role', 'status');
+    text.style.cssText = [
+      'position: fixed',
+      'left: 50%',
+      'bottom: 22px',
+      'box-sizing: border-box',
+      'max-width: min(440px, calc(100vw - 32px))',
+      'padding: 10px 14px',
+      'border: 1px solid rgba(255, 255, 255, .16)',
+      'border-radius: 10px',
+      'background: rgba(9, 13, 24, .94)',
+      'color: #e7ecff',
+      'font: 600 12px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif',
+      'text-align: center',
+      'box-shadow: 0 10px 30px rgba(0, 0, 0, .5)',
+      'opacity: 0',
+      'visibility: hidden',
+      'pointer-events: none',
+      'transform: translate(-50%, 8px)',
+      'transition: opacity .16s ease, transform .16s ease',
+    ].join(';') + ';';
+
+    root.append(text);
+    document.documentElement.appendChild(host);
+    state.notice = { host, root, text, timer: 0 };
+    return state.notice;
+  }
+
+  function showNotice(message, timeout = 5200) {
+    const notice = ensureNotice();
+    if (!notice) return;
+    notice.text.textContent = message;
+    notice.text.style.opacity = '1';
+    notice.text.style.visibility = 'visible';
+    notice.text.style.transform = 'translate(-50%, 0)';
+    clearTimeout(notice.timer);
+    notice.timer = setTimeout(() => {
+      notice.text.style.opacity = '0';
+      notice.text.style.visibility = 'hidden';
+      notice.text.style.transform = 'translate(-50%, 8px)';
+    }, timeout);
+  }
+
   function onVisibilityChange() {
     if (document.hidden) {
       if (!state.settings.autoPipOnTabSwitch) return;
@@ -433,10 +504,22 @@
       // The top frame keeps the activation window short. If the video lives in
       // an iframe, the background worker retries there over messaging.
       if (window !== window.top) return;
-      autoEnterPip().catch(() => {});
+      autoEnterPip()
+        .then((result) => noteAutoFailure(result))
+        .catch(() => {});
       return;
     }
-    if (state.autoPip) autoExitPip().catch(() => {});
+
+    const hadAutoPip = Boolean(state.autoPip);
+    if (hadAutoPip) autoExitPip().catch(() => {});
+
+    const failure = state.autoFailure;
+    state.autoFailure = null;
+    if (!hadAutoPip && failure && Date.now() - failure.at < 90000) {
+      showNotice(
+        'Auto PiP needs a click just before switching tabs. Press Alt+P to pop the video out.'
+      );
+    }
   }
 
   /* ------------------------------------------------------------------ *
@@ -1229,6 +1312,26 @@
           .catch(() => sendResponse({ ok: false, code: 'error' }));
         return true;
 
+      case 'AUTO_PIP_STATUS':
+        sendResponse({
+          ok: true,
+          active: Boolean(state.autoPip),
+          pip: Boolean(document.pictureInPictureElement),
+          docPip: Boolean(state.docPip),
+        });
+        return undefined;
+
+      case 'AUTO_PIP_FAILED':
+        // Sent by the background worker when the playing video was in an
+        // iframe, so the failure is recorded in the top frame that shows the
+        // reminder when the user comes back.
+        noteAutoFailure({
+          ok: false,
+          code: message.code || 'NotAllowedError',
+        });
+        sendResponse({ ok: true });
+        return undefined;
+
       case 'GET_RECT':
         sendResponse(rectFor(message.candidateId));
         return undefined;
@@ -1265,6 +1368,11 @@
         enabled: Boolean(state.settings.autoPipOnTabSwitch),
         active: Boolean(state.autoPip),
         videoConnected: Boolean(state.autoPip && state.autoPip.isConnected),
+        failed: Boolean(state.autoFailure),
+        notice: state.notice ? state.notice.text.textContent : '',
+        noticeVisible: Boolean(
+          state.notice && state.notice.text.style.visibility !== 'hidden'
+        ),
       };
     },
     hoverInfo() {

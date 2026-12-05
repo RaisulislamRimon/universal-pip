@@ -302,6 +302,27 @@ async function rememberCurrentTab() {
   }
 }
 
+async function hasActiveAutoPip(tabId) {
+  let frames = [];
+  try {
+    frames = await chrome.webNavigation.getAllFrames({ tabId });
+  } catch {
+    /* Restricted or closing tab. */
+  }
+  if (!frames || frames.length === 0) frames = [{ frameId: 0 }];
+
+  const replies = await Promise.all(
+    frames.map((frame) =>
+      sendToFrame(tabId, frame.frameId, { type: 'AUTO_PIP_STATUS' }, 1200).catch(
+        () => null
+      )
+    )
+  );
+  return replies.some(
+    (reply) => reply && (reply.active || reply.pip || reply.docPip)
+  );
+}
+
 async function autoEnterForTab(tabId) {
   if (!Number.isInteger(tabId)) return;
 
@@ -318,8 +339,9 @@ async function autoEnterForTab(tabId) {
   );
   if (!target) return;
 
+  let response = null;
   try {
-    await sendToFrame(
+    response = await sendToFrame(
       tabId,
       target.frameId,
       { type: 'AUTO_ENTER_PIP', candidateId: target.id },
@@ -327,6 +349,20 @@ async function autoEnterForTab(tabId) {
     );
   } catch {
     /* Tab closed or the page could not be reached. */
+    return;
+  }
+
+  // Chrome refused because the last click was too old. Tell the top frame so
+  // it can remind the user how to start PiP when they come back — but never
+  // when another frame already opened a floating video.
+  if (response && !response.ok && response.code === 'NotAllowedError') {
+    if (await hasActiveAutoPip(tabId)) return;
+    sendToFrame(
+      tabId,
+      0,
+      { type: 'AUTO_PIP_FAILED', code: response.code },
+      1000
+    ).catch(() => {});
   }
 }
 
